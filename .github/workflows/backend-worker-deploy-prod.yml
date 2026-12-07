@@ -39,7 +39,7 @@ jobs:
           CODEBERG_PASSWORD: ${{ secrets.CODEBERG_PASSWORD }}
 
       - name: Build image
-        run: docker build -t "$IMAGE" .
+        run: docker build -f deployments/Dockerfile -t "$IMAGE" .
 
       - name: Write SSH key and known_hosts
         run: |
