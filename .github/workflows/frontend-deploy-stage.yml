@@ -1,0 +1,77 @@
+name: build-and-deploy-frontend-stage
+
+on:
+  repository_dispatch:
+    types: [front-end-deploy-stage]
+  workflow_dispatch:
+
+env:
+  BRANCH: stage
+  CODEBERG_REPO: stingnet-frontend-website
+  IMAGE: stingnet-frontend:stage-${{ github.sha }}
+  NAMESPACE: stingnet-platform-frontend-stage
+  DEPLOYMENT: frontend
+  CONTAINER: frontend
+  APP_DIR: k8s/stage
+  SSH_TARGET: ${{ secrets.NODE_USER }}@${{ secrets.NODE_HOST }}
+  KUBECTL: sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone source from Codeberg
+        run: |
+          # GIT_ASKPASS lets us authenticate without embedding credentials in the remote URL
+          cat > "$RUNNER_TEMP/askpass.sh" <<'EOF'
+          #!/bin/bash
+          case "$1" in
+            *Username*) echo "$CODEBERG_USERNAME" ;;
+            *Password*) echo "$CODEBERG_PASSWORD" ;;
+          esac
+          EOF
+          chmod +x "$RUNNER_TEMP/askpass.sh"
+          GIT_ASKPASS="$RUNNER_TEMP/askpass.sh" GIT_TERMINAL_PROMPT=0 \
+            git clone --depth 1 --branch "$BRANCH" "https://codeberg.org/${CODEBERG_REPO}.git" .
+          rm -f "$RUNNER_TEMP/askpass.sh"
+        env:
+          CODEBERG_USERNAME: ${{ secrets.CODEBERG_USERNAME }}
+          CODEBERG_PASSWORD: ${{ secrets.CODEBERG_PASSWORD }}
+
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg API_UPSTREAM=http://backend-worker.stingnet-platform-worker-stage.svc.cluster.local \
+            -t "$IMAGE" .
+
+      - name: Write SSH key and known_hosts
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.NODE_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.NODE_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+
+      - name: Import image onto the node
+        run: |
+          docker save "$IMAGE" | ssh -i ~/.ssh/deploy_key "$SSH_TARGET" 'sudo ctr -n k8s.io images import -'
+
+      - name: Create namespace
+        run: |
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/namespace.yaml"
+
+      - name: Apply manifests
+        run: |
+          # Apply each manifest separately; concatenating YAML docs breaks `kubectl apply -f -`
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/secret.yaml"
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/deployment.yaml"
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/service.yaml"
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/ingress.yaml"
+
+      - name: Roll out new image
+        run: |
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL -n $NAMESPACE set image deployment/$DEPLOYMENT $CONTAINER=$IMAGE"
+          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOYMENT --timeout=120s"
+
+      - name: Remove SSH key
+        if: always()
+        run: shred -u ~/.ssh/deploy_key || true
