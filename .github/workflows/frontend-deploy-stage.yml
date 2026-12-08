@@ -62,7 +62,6 @@ jobs:
       - name: Apply manifests
         run: |
           # Apply each manifest separately; concatenating YAML docs breaks `kubectl apply -f -`
-          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/secret.yaml"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/deployment.yaml"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/service.yaml"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/ingress.yaml"
