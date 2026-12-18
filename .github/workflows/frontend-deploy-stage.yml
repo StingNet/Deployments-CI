@@ -8,7 +8,7 @@ on:
 env:
   BRANCH: stage
   CODEBERG_REPO: stingnet-frontend-website
-  IMAGE: stingnet-frontend:stage-${{ github.sha }}
+  IMAGE_NAME: stingnet-frontend
   NAMESPACE: stingnet-platform-frontend-stage
   DEPLOYMENT: frontend
   CONTAINER: frontend
@@ -38,6 +38,10 @@ jobs:
           CODEBERG_USERNAME: ${{ secrets.CODEBERG_USERNAME }}
           CODEBERG_PASSWORD: ${{ secrets.CODEBERG_PASSWORD }}
 
+      # github.sha belongs to Deployments-CI; use the cloned source commit so every code change gets a new tag.
+      - name: Tag image with source commit
+        run: echo "IMAGE=${IMAGE_NAME}:${BRANCH}-$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
       - name: Build image
         run: |
           docker build \
@@ -61,14 +65,14 @@ jobs:
 
       - name: Apply manifests
         run: |
-          # Apply each manifest separately; concatenating YAML docs breaks `kubectl apply -f -`
+          # Set the immutable tag before applying so Kubernetes never deploys the placeholder -latest tag.
+          sed -i "s|image:.*|image: ${IMAGE}|" "$APP_DIR/deployment.yaml"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/deployment.yaml"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/service.yaml"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL apply -f -" < "$APP_DIR/ingress.yaml"
 
       - name: Roll out new image
         run: |
-          ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL -n $NAMESPACE set image deployment/$DEPLOYMENT $CONTAINER=$IMAGE"
           ssh -i ~/.ssh/deploy_key "$SSH_TARGET" "$KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOYMENT --timeout=120s"
 
       - name: Remove SSH key
